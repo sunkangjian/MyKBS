@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ app_name }} - 智能知识问答系统</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <link href="/static/css/style.css" rel="stylesheet">
+</head>
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark bg-primary">
+        <div class="container">
+            <a class="navbar-brand" href="/">
+                <i class="fas fa-brain me-2"></i>{{ app_name }}
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav me-auto">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="#chat">
+                            <i class="fas fa-comments me-1"></i>智能问答
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#documents">
+                            <i class="fas fa-file-alt me-1"></i>文档管理
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#search">
+                            <i class="fas fa-search me-1"></i>知识搜索
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#settings">
+                            <i class="fas fa-cog me-1"></i>系统设置
+                        </a>
+                    </li>
+                </ul>
+                <ul class="navbar-nav">
+                    <li class="nav-item">
+                        <a class="nav-link" href="/docs" target="_blank">
+                            <i class="fas fa-book me-1"></i>API文档
+                        </a>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container-fluid">
+        <div class="row">
+            <!-- 侧边栏 -->
+            <div class="col-md-3 col-lg-2 d-md-block bg-light sidebar collapse">
+                <div class="position-sticky pt-3">
+                    <div class="mb-4">
+                        <h6 class="sidebar-heading d-flex justify-content-between align-items-center px-3 mt-4 mb-1 text-muted">
+                            <span>系统状态</span>
+                        </h6>
+                        <div class="px-3">
+                            <div class="d-grid gap-2">
+                                <div class="card bg-light">
+                                    <div class="card-body">
+                                        <h6 class="card-title">
+                                            <span id="status-indicator" class="badge bg-success">在线</span>
+                                        </h6>
+                                        <p class="card-text small" id="status-text">系统运行正常</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="mb-4">
+                        <h6 class="sidebar-heading d-flex justify-content-between align-items-center px-3 mt-4 mb-1 text-muted">
+                            <span>知识库</span>
+                            <button class="btn btn-sm btn-outline-primary" onclick="refreshStats()">
+                                <i class="fas fa-sync-alt"></i>
+                            </button>
+                        </h6>
+                        <div class="px-3">
+                            <ul class="nav nav-pills flex-column mb-auto">
+                                <li class="nav-item">
+                                    <div class="nav-link text-muted">
+                                        <small>文档数量: <span id="doc-count">加载中...</span></small>
+                                    </div>
+                                </li>
+                                <li class="nav-item">
+                                    <div class="nav-link text-muted">
+                                        <small>嵌入模型: <span id="embedding-model">-</span></small>
+                                    </div>
+                                </li>
+                                <li class="nav-item">
+                                    <div class="nav-link text-muted">
+                                        <small>聊天模型: <span id="chat-model">-</span></small>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <div class="mb-4">
+                        <h6 class="sidebar-heading d-flex justify-content-between align-items-center px-3 mt-4 mb-1 text-muted">
+                            <span>快速操作</span>
+                        </h6>
+                        <div class="px-3">
+                            <div class="d-grid gap-2">
+                                <button class="btn btn-sm btn-outline-primary" onclick="clearConversation()">
+                                    <i class="fas fa-trash me-1"></i>清空对话
+                                </button>
+                                <button class="btn btn-sm btn-outline-secondary" onclick="exportConversation()">
+                                    <i class="fas fa-download me-1"></i>导出对话
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 主内容区域 -->
+            <main class="col-md-9 ms-sm-auto col-lg-10 px-md-4">
+                <!-- 智能问答区域 -->
+                <div id="chat" class="content-section active">
+                    <div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+                        <h1 class="h2">
+                            <i class="fas fa-robot me-2"></i>智能问答
+                        </h1>
+                        <div class="btn-toolbar mb-2 mb-md-0">
+                            <div class="btn-group me-2">
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleConversationMode()">
+                                    <i class="fas fa-history me-1"></i>
+                                    <span id="conversation-mode-text">开启对话模式</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 聊天界面 -->
+                    <div class="row">
+                        <div class="col-12">
+                            <div class="card">
+                                <div class="card-body" style="height: 500px; overflow-y: auto;">
+                                    <div id="chat-messages" class="chat-messages">
+                                        <div class="text-center text-muted py-3">
+                                            <i class="fas fa-comments fa-3x mb-3"></i>
+                                            <p>开始提问吧！我可以帮您回答基于知识库的问题。</p>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="card-footer">
+                                    <div class="input-group">
+                                        <input type="text" class="form-control" id="question-input"
+                                               placeholder="请输入您的问题..."
+                                               onkeypress="if(event.key === 'Enter') askQuestion()">
+                                        <button class="btn btn-primary" type="button" onclick="askQuestion()">
+                                            <i class="fas fa-paper-plane"></i>
+                                            <span class="d-none d-md-inline ms-1">发送</span>
+                                        </button>
+                                    </div>
+                                    <div class="form-text">
+                                        <small id="query-status"></small>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 文档管理区域 -->
+                <div id="documents" class="content-section" style="display: none;">
+                    <div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+                        <h1 class="h2">
+                            <i class="fas fa-file-alt me-2"></i>文档管理
+                        </h1>
+                        <div class="btn-toolbar mb-2 mb-md-0">
+                            <div class="btn-group me-2">
+                                <button type="button" class="btn btn-sm btn-primary" onclick="showUploadModal()">
+                                    <i class="fas fa-upload me-1"></i>上传文档
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="refreshDocuments()">
+                                    <i class="fas fa-sync-alt me-1"></i>刷新
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 文档上传区域 -->
+                    <div class="row mb-4">
+                        <div class="col-12">
+                            <div class="card border-primary">
+                                <div class="card-header bg-primary text-white">
+                                    <h5 class="mb-0">
+                                        <i class="fas fa-cloud-upload-alt me-2"></i>文档上传
+                                    </h5>
+                                </div>
+                                <div class="card-body">
+                                    <div class="row">
+                                        <div class="col-md-8">
+                                            <div class="upload-area" id="upload-area">
+                                                <input type="file" id="file-input" multiple accept=".txt,.md,.pdf,.docx,.doc,.xlsx,.xls,.html,.htm" style="display: none;">
+                                                <div class="text-center p-4 border-dashed">
+                                                    <i class="fas fa-cloud-upload-alt fa-3x text-muted mb-3"></i>
+                                                    <p class="mb-2">拖拽文件到此处或点击选择文件</p>
+                                                    <p class="text-muted small">支持格式: TXT, MD, PDF, DOC, DOCX, XLS, XLSX, HTML (最大50MB)</p>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-4">
+                                            <div class="mb-3">
+                                                <label for="document-category" class="form-label">文档分类</label>
+                                                <select class="form-select" id="document-category">
+                                                    <option value="default">默认</option>
+                                                    <option value="technical">技术文档</option>
+                                                    <option value="business">业务文档</option>
+                                                    <option value="manual">用户手册</option>
+                                                    <option value="policy">政策文档</option>
+                                                    <option value="other">其他</option>
+                                                </select>
+                                            </div>
+                                            <div class="mb-3">
+                                                <label for="batch-text-upload" class="form-label">批量文本上传</label>
+                                                <textarea class="form-control" id="batch-text-upload" rows="4" placeholder="可以粘贴大量文本内容，每行一个文档"></textarea>
+                                            </div>
+                                            <button class="btn btn-success w-100" onclick="batchUploadTexts()">
+                                                <i class="fas fa-file-import me-1"></i>批量上传文本
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div id="upload-progress" style="display: none;" class="mt-3">
+                                        <div class="progress">
+                                            <div class="progress-bar" role="progressbar" style="width: 0%"></div>
+                                        </div>
+                                        <small class="text-muted" id="upload-status">准备上传...</small>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 文档列表 -->
+                    <div class="row">
+                        <div class="col-12">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h5 class="mb-0">
+                                        <i class="fas fa-folder-open me-2"></i>已上传文档
+                                    </h5>
+                                </div>
+                                <div class="card-body">
+                                    <div id="documents-list">
+                                        <div class="text-center text-muted py-4">
+                                            <i class="fas fa-inbox fa-3x mb-3"></i>
+                                            <p>暂无文档</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 知识搜索区域 -->
+                <div id="search" class="content-section" style="display: none;">
+                    <div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+                        <h1 class="h2">
+                            <i class="fas fa-search me-2"></i>知识搜索
+                        </h1>
+                    </div>
+
+                    <!-- 搜索界面 -->
+                    <div class="row mb-4">
+                        <div class="col-12">
+                            <div class="card">
+                                <div class="card-body">
+                                    <div class="row">
+                                        <div class="col-md-8">
+                                            <div class="input-group">
+                                                <input type="text" class="form-control form-control-lg" id="search-input"
+                                                       placeholder="搜索知识库..."
+                                                       onkeypress="if(event.key === 'Enter') searchDocuments()">
+                                                <button class="btn btn-lg btn-primary" type="button" onclick="searchDocuments()">
+                                                    <i class="fas fa-search"></i>
+                                                    <span class="d-none d-md-inline ms-1">搜索</span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-4">
+                                            <div class="row">
+                                                <div class="col-6">
+                                                    <input type="number" class="form-control" id="search-k" value="10" min="1" max="50" placeholder="结果数量">
+                                                </div>
+                                                <div class="col-6">
+                                                    <div class="form-check mt-2">
+                                                        <input class="form-check-input" type="checkbox" id="include-scores">
+                                                        <label class="form-check-label" for="include-scores">
+                                                            显示相似度
+                                                        </label>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 搜索结果 -->
+                    <div class="row">
+                        <div class="col-12">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h5 class="mb-0">
+                                        <i class="fas fa-list me-2"></i>搜索结果
+                                        <span id="search-results-count" class="badge bg-secondary ms-2"></span>
+                                    </h5>
+                                </div>
+                                <div class="card-body">
+                                    <div id="search-results">
+                                        <div class="text-center text-muted py-4">
+                                            <i class="fas fa-search fa-3x mb-3"></i>
+                                            <p>输入关键词开始搜索</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 系统设置区域 -->
+                <div id="settings" class="content-section" style="display: none;">
+                    <div class="d-flex justify-content-between flex-wrap flex-md-nowrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+                        <h1 class="h2">
+                            <i class="fas fa-cog me-2"></i>系统设置
+                        </h1>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h5 class="mb-0">系统配置</h5>
+                                </div>
+                                <div class="card-body">
+                                    <div class="mb-3">
+                                        <label for="system-prompt" class="form-label">系统提示词</label>
+                                        <textarea class="form-control" id="system-prompt" rows="4" placeholder="输入自定义系统提示词..."></textarea>
+                                    </div>
+                                    <div class="row">
+                                        <div class="col-md-6">
+                                            <div class="mb-3">
+                                                <label for="chunk-size" class="form-label">文档分块大小</label>
+                                                <input type="number" class="form-control" id="chunk-size" value="1000" min="100" max="10000">
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="mb-3">
+                                                <label for="chunk-overlap" class="form-label">分块重叠大小</label>
+                                                <input type="number" class="form-control" id="chunk-overlap" value="200" min="0" max="1000">
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <button class="btn btn-primary" onclick="updateSystemConfig()">
+                                        <i class="fas fa-save me-1"></i>保存配置
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h5 class="mb-0">系统信息</h5>
+                                </div>
+                                <div class="card-body">
+                                    <div id="system-info">
+                                        <div class="d-flex justify-content-center">
+                                            <div class="spinner-border" role="status">
+                                                <span class="visually-hidden">加载中...</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row mt-4">
+                        <div class="col-12">
+                            <div class="card border-danger">
+                                <div class="card-header bg-danger text-white">
+                                    <h5 class="mb-0">
+                                        <i class="fas fa-exclamation-triangle me-2"></i>危险操作
+                                    </h5>
+                                </div>
+                                <div class="card-body">
+                                    <div class="alert alert-warning" role="alert">
+                                        <i class="fas fa-exclamation-triangle me-2"></i>
+                                        以下操作是不可逆的，请谨慎操作！
+                                    </div>
+                                    <button class="btn btn-danger" onclick="confirmResetDatabase()">
+                                        <i class="fas fa-trash-alt me-1"></i>重置知识库
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <!-- 通用模态框 -->
+    <div class="modal fade" id="commonModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="modalTitle">标题</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body" id="modalBody">
+                    内容
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="button" class="btn btn-primary" id="modalConfirm">确认</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
