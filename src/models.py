@@ -7,7 +7,9 @@ class QueryRequest(BaseModel):
     """查询请求模型"""
     question: str = Field(..., description="用户问题", min_length=1, max_length=1000)
     use_conversation: bool = Field(default=False, description="是否使用对话模式")
+    session_id: Optional[str] = Field(default=None, description="会话ID")
     k: int = Field(default=5, description="返回的文档数量", ge=1, le=20)
+    deep_thinking: bool = Field(default=False, description="是否使用深度思考模式")
 
 
 class QueryResponse(BaseModel):
@@ -18,6 +20,8 @@ class QueryResponse(BaseModel):
     response_time_ms: float = Field(..., description="响应时间（毫秒）")
     timestamp: str = Field(..., description="查询时间戳")
     use_conversation: bool = Field(..., description="是否使用对话模式")
+    session_id: Optional[str] = Field(default=None, description="会话ID")
+    memory_context: Optional[str] = Field(default=None, description="使用的记忆上下文")
     error: Optional[bool] = Field(default=False, description="是否出错")
 
 
@@ -144,3 +148,70 @@ class DocumentUpdateRequest(BaseModel):
     doc_id: str = Field(..., description="文档ID")
     content: str = Field(..., description="新内容", min_length=1)
     metadata: Optional[Dict[str, Any]] = Field(default=None, description="更新的元数据")
+
+
+# 记忆相关数据模型
+
+class ConversationSessionRequest(BaseModel):
+    """对话会话请求"""
+    user_id: Optional[str] = Field(default="default", description="用户ID")
+    title: Optional[str] = Field(default=None, description="对话标题")
+
+
+class ConversationSessionResponse(BaseModel):
+    """对话会话响应"""
+    session_id: str = Field(..., description="会话ID")
+    user_id: str = Field(..., description="用户ID")
+    title: str = Field(..., description="对话标题")
+    created_at: str = Field(..., description="创建时间")
+    updated_at: str = Field(..., description="更新时间")
+    message_count: int = Field(..., description="消息数量")
+    metadata: Optional[Dict[str, Any]] = Field(default=None, description="元数据")
+
+
+class ConversationHistoryItem(BaseModel):
+    """对话历史项"""
+    role: str = Field(..., description="角色：human或ai")
+    content: str = Field(..., description="消息内容")
+    timestamp: str = Field(..., description="时间戳")
+    metadata: Optional[Dict[str, Any]] = Field(default=None, description="元数据")
+
+
+class ConversationHistoryResponse(BaseModel):
+    """对话历史响应"""
+    session_id: str = Field(..., description="会话ID")
+    messages: List[ConversationHistoryItem] = Field(..., description="消息列表")
+    total_messages: int = Field(..., description="总消息数")
+
+
+class ConversationSummaryRequest(BaseModel):
+    """对话摘要请求"""
+    session_id: str = Field(..., description="会话ID")
+
+
+class ConversationSummaryResponse(BaseModel):
+    """对话摘要响应"""
+    session_id: str = Field(..., description="会话ID")
+    summary: str = Field(..., description="摘要内容")
+    created_at: str = Field(..., description="生成时间")
+
+
+class KnowledgePointItem(BaseModel):
+    """知识点项"""
+    knowledge_text: str = Field(..., description="知识点内容")
+    importance_score: float = Field(..., description="重要性评分")
+    created_at: str = Field(..., description="创建时间")
+    session_id: str = Field(..., description="来源会话ID")
+
+
+class KnowledgeSearchResponse(BaseModel):
+    """知识点搜索响应"""
+    query: str = Field(..., description="搜索查询")
+    results: List[KnowledgePointItem] = Field(..., description="搜索结果")
+    total_found: int = Field(..., description="找到的总数")
+
+
+class ConversationClearRequest(BaseModel):
+    """对话清空请求"""
+    session_id: Optional[str] = Field(default=None, description="会话ID，为空则清空当前会话")
+    confirm: bool = Field(default=False, description="确认清空")

@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     openai_base_url: str = "http://localhost:11434/v1"
     model_name: str = "deepseek-r1:8b"
     embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
+    model_temperature: float = 0.1
+
+    # 深度思考配置
+    enable_deep_thinking: bool = True
 
     # 向量数据库配置
     chroma_persist_directory: str = "./data/chroma"

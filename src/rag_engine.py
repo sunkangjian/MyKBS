@@ -1,12 +1,17 @@
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, AsyncGenerator
 import time
+import json
+import re
 from datetime import datetime
 
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_openai import OpenAIEmbeddings
+from langchain_deepseek import ChatDeepSeek
 from langchain_core.prompts import PromptTemplate
+from langchain_core.messages import HumanMessage
 
 from .database import vector_db
 from .config import settings
+from .conversation_memory import memory_manager
 
 
 class SimpleRAGEngine:
@@ -14,13 +19,22 @@ class SimpleRAGEngine:
 
     def __init__(self):
         """初始化简化RAG引擎"""
-        self.llm = ChatOpenAI(
-            model=settings.model_name,
-            temperature=0.1,
-            openai_api_key=settings.openai_api_key,
-            openai_api_base=settings.openai_base_url
+        # LLM 基础配置
+        self.llm_config = {
+            "model": settings.model_name,
+            "temperature": settings.model_temperature,
+            "openai_api_key": settings.openai_api_key,
+            "openai_api_base": settings.openai_base_url,
+        }
+
+        # DeepSeek-R1 特殊标记的正则模式（仅过滤标签本身，不过滤内容）
+        self.thinking_tag_pattern = re.compile(
+            r'<\|begin▁of▁thinking\|>|<\|end▁of▁thinking\|>|'
+            r'<\\?/?(?:begin|end)(?:Human|Assistant|Context|Think|Thought|Response|Output|Answer)[^>]*>:?|'
+            r'</?think>'
         )
 
+        # Embeddings
         self.embeddings = OpenAIEmbeddings(
             model=settings.embedding_model,
             openai_api_key=settings.openai_api_key,
@@ -28,15 +42,20 @@ class SimpleRAGEngine:
         )
 
         # 系统提示词
-        self.system_prompt = """你是一个专业的智能知识库助手。请基于提供的上下文信息回答用户的问题。
+        self.system_prompt = """你是一个专业的智能知识库助手，具备长期记忆能力。请基于提供的上下文信息和对话记忆来回答用户的问题。
 
 要求：
-1. 严格基于提供的上下文信息回答问题，不要编造答案
-2. 如果上下文中没有相关信息，请明确说明"根据提供的资料无法回答该问题"
-3. 回答要准确、简洁、有条理
-4. 使用中文回答
-5. 可以适当引用上下文中的具体信息
-6. 如果问题涉及多个方面，请分点回答
+1. 优先基于提供的上下文信息回答问题，合理利用对话记忆中的相关信息
+2. 如果上下文中没有相关信息，但对话记忆中有相关内容，可以基于记忆回答
+3. 如果两者都没有相关信息，请明确说明"根据提供的资料和对话记忆无法回答该问题"
+4. 回答要准确、简洁、有条理
+5. 使用中文回答
+6. 可以适当引用上下文中的具体信息
+7. 如果用户之前问过类似问题，可以引用之前的对话内容
+8. 保持对话的连贯性和上下文理解
+
+对话记忆：
+{memory_context}
 
 上下文信息：
 {context}
@@ -46,23 +65,83 @@ class SimpleRAGEngine:
 
         self.prompt_template = PromptTemplate(
             template=self.system_prompt,
-            input_variables=["context", "question"]
+            input_variables=["memory_context", "context", "question"]
         )
 
-    async def query(self, question: str, use_conversation: bool = False) -> Dict[str, Any]:
+        # 当前会话ID
+        self.current_session_id = None
+
+    def _get_llm(self, streaming: bool = False, deep_thinking: bool = False) -> ChatDeepSeek:
+        """
+        获取 LLM 实例
+
+        Args:
+            streaming: 是否使用流式输出
+            deep_thinking: 是否启用深度思考模式
+
+        Returns:
+            ChatDeepSeek 实例
+        """
+        # 基础配置
+        llm_kwargs = {
+            "model": settings.model_name,
+            "api_key": settings.openai_api_key or "ollama",
+            "api_base": settings.openai_base_url,
+            "temperature": settings.model_temperature,
+            "streaming": streaming,
+        }
+
+        # 对于深度思考模式，适当提高温度以获得更丰富的思考内容
+        if deep_thinking and settings.model_temperature < 0.3:
+            llm_kwargs["temperature"] = 0.3
+
+        return ChatDeepSeek(**llm_kwargs)
+
+    def _filter_thinking_tags(self, content: str) -> str:
+        """
+        过滤 DeepSeek-R1 模型的特殊标记
+
+        Args:
+            content: 原始内容
+
+        Returns:
+            过滤后的内容
+        """
+        return self.thinking_tag_pattern.sub('', content)
+
+    async def query(self, question: str, use_conversation: bool = False, session_id: str = None) -> Dict[str, Any]:
         """
         查询知识库
 
         Args:
             question: 用户问题
-            use_conversation: 是否使用对话模式（简化版本暂不支持）
+            use_conversation: 是否使用对话模式
+            session_id: 会话ID，用于记忆管理
 
         Returns:
             包含答案和来源的字典
         """
         start_time = time.time()
 
+        # 调试日志
+        print(f"[RAG Query] use_conversation={use_conversation}, session_id={session_id}, current_session_id={self.current_session_id}")
+
+        # 设置或使用当前会话ID
+        if session_id:
+            self.current_session_id = session_id
+        elif not self.current_session_id and use_conversation:
+            self.current_session_id = await memory_manager.start_conversation()
+
+        print(f"[RAG Query] 最终使用的 session_id: {self.current_session_id}")
+
         try:
+            # 获取相关记忆
+            memory_context = ""
+            if use_conversation and self.current_session_id:
+                memory_context = await memory_manager.get_relevant_memory(
+                    self.current_session_id, question
+                )
+
             # 获取相关文档
             retriever = vector_db.vectorstore.as_retriever(
                 search_type="similarity",
@@ -77,13 +156,25 @@ class SimpleRAGEngine:
 
             # 格式化提示词
             formatted_prompt = self.prompt_template.format(
+                memory_context=memory_context or "无相关记忆",
                 context=context,
                 question=question
             )
 
             # 调用LLM生成答案
-            response = await self.llm.ainvoke(formatted_prompt)
+            llm = self._get_llm(streaming=False)
+            response = await llm.ainvoke(formatted_prompt)
             answer = response.content
+
+            # 保存对话记录到记忆中
+            if use_conversation and self.current_session_id:
+                print(f"[RAG Query] 保存对话到会话 {self.current_session_id}")
+                await memory_manager.add_exchange(
+                    self.current_session_id, question, answer
+                )
+                print(f"[RAG Query] 对话保存完成")
+            else:
+                print(f"[RAG Query] 跳过保存对话: use_conversation={use_conversation}, session_id={self.current_session_id}")
 
             # 处理来源文档
             sources = []
@@ -103,7 +194,9 @@ class SimpleRAGEngine:
                 "question": question,
                 "response_time_ms": response_time,
                 "timestamp": datetime.now().isoformat(),
-                "use_conversation": use_conversation
+                "use_conversation": use_conversation,
+                "session_id": self.current_session_id,
+                "memory_context": memory_context
             }
 
         except Exception as e:
@@ -114,8 +207,199 @@ class SimpleRAGEngine:
                 "response_time_ms": round((time.time() - start_time) * 1000, 2),
                 "timestamp": datetime.now().isoformat(),
                 "use_conversation": use_conversation,
+                "session_id": self.current_session_id,
                 "error": True
             }
+
+    async def query_stream(self, question: str, use_conversation: bool = False, session_id: str = None, deep_thinking: bool = False) -> AsyncGenerator[str, None]:
+        """
+        流式查询知识库
+
+        Args:
+            question: 用户问题
+            use_conversation: 是否使用对话模式
+            session_id: 会话ID，用于记忆管理
+            deep_thinking: 是否使用深度思考模式
+
+        Yields:
+            SSE格式的数据块
+        """
+        start_time = time.time()
+
+        # 调试日志
+        print(f"[query_stream] 开始: use_conversation={use_conversation}, session_id={session_id}, deep_thinking={deep_thinking}")
+
+        # 设置或使用当前会话ID
+        if session_id:
+            self.current_session_id = session_id
+        elif not self.current_session_id and use_conversation:
+            self.current_session_id = await memory_manager.start_conversation()
+
+        print(f"[query_stream] 使用的session_id: {self.current_session_id}")
+
+        try:
+            # 获取相关记忆
+            memory_context = ""
+            if use_conversation and self.current_session_id:
+                memory_context = await memory_manager.get_relevant_memory(
+                    self.current_session_id, question
+                )
+            print(f"[query_stream] 获取记忆完成")
+
+            # 获取相关文档
+            retriever = vector_db.vectorstore.as_retriever(
+                search_type="similarity",
+                search_kwargs={"k": 5}
+            )
+
+            # 检索相关文档
+            source_documents = await retriever.ainvoke(question)
+            print(f"[query_stream] 检索到 {len(source_documents)} 个文档")
+
+            # 使用文档链生成答案
+            context = "\n\n".join([doc.page_content for doc in source_documents])
+
+            # 格式化提示词
+            formatted_prompt = self.prompt_template.format(
+                memory_context=memory_context or "无相关记忆",
+                context=context,
+                question=question
+            )
+            print(f"[query_stream] 提示词准备完成，深度思考模式: {deep_thinking}")
+
+            # 处理来源文档
+            sources = []
+            for doc in source_documents:
+                source_info = {
+                    "content": doc.page_content[:500] + "..." if len(doc.page_content) > 500 else doc.page_content,
+                    "metadata": doc.metadata
+                }
+                sources.append(source_info)
+
+            # 先发送元数据（来源信息等）
+            meta_data = {
+                "type": "meta",
+                "sources": sources,
+                "session_id": self.current_session_id,
+                "question": question,
+                "deep_thinking": deep_thinking
+            }
+            print(f"[query_stream] 发送meta数据")
+            yield f"data: {json.dumps(meta_data, ensure_ascii=False)}\n\n"
+
+            # 流式生成答案
+            print(f"[query_stream] 开始LLM流式生成... deep_thinking={deep_thinking}")
+            full_answer = ""
+            full_thinking = ""
+            chunk_count = 0
+
+            # 用于追踪是否在思考标签内部（处理跨 chunk 的思考内容）
+            in_thinking_block = False
+            thinking_buffer = ""
+
+            # 使用 LangChain ChatDeepSeek
+            print(f"[query_stream] 使用 ChatDeepSeek，深度思考模式: {deep_thinking}")
+            llm = self._get_llm(streaming=True, deep_thinking=deep_thinking)
+            messages = [HumanMessage(content=formatted_prompt)]
+
+            async for chunk in llm.astream(messages):
+                chunk_count += 1
+
+                # 从 additional_kwargs 获取 reasoning_content（思考内容）
+                # DeepSeek-R1 可能通过多种字段返回思考内容
+                reasoning_content = (
+                    chunk.additional_kwargs.get('reasoning_content', '') or
+                    chunk.additional_kwargs.get('thinking', '') or
+                    chunk.additional_kwargs.get('reasoning', '')
+                )
+
+                # 调试输出：打印 additional_kwargs 内容以便排查
+                if chunk_count <= 3 and deep_thinking:
+                    print(f"[query_stream] chunk #{chunk_count} additional_kwargs: {chunk.additional_kwargs}")
+
+                if reasoning_content and deep_thinking:
+                    full_thinking += reasoning_content
+                    chunk_data = {
+                        "type": "thinking",
+                        "content": reasoning_content
+                    }
+                    yield f"data: {json.dumps(chunk_data, ensure_ascii=False)}\n\n"
+
+                # 处理回答内容
+                if chunk.content:
+                    content_text = chunk.content
+
+                    # 处理可能跨越多个 chunk 的 <think> 标签
+                    if deep_thinking:
+                        result_text = ""
+                        i = 0
+                        while i < len(content_text):
+                            if in_thinking_block:
+                                # 在思考块内，查找结束标签
+                                end_idx = content_text.find('</think>', i)
+                                if end_idx != -1:
+                                    # 找到结束标签
+                                    thinking_buffer += content_text[i:end_idx]
+                                    # 发送思考内容
+                                    if thinking_buffer:
+                                        full_thinking += thinking_buffer
+                                        chunk_data = {
+                                            "type": "thinking",
+                                            "content": thinking_buffer
+                                        }
+                                        yield f"data: {json.dumps(chunk_data, ensure_ascii=False)}\n\n"
+                                        thinking_buffer = ""
+                                    in_thinking_block = False
+                                    i = end_idx + len('</think>')
+                                else:
+                                    # 没有结束标签，继续缓冲
+                                    thinking_buffer += content_text[i:]
+                                    break
+                            else:
+                                # 不在思考块内，查找开始标签
+                                start_idx = content_text.find('<think>', i)
+                                if start_idx != -1:
+                                    # 找到开始标签，先输出之前的内容
+                                    before_think = content_text[i:start_idx]
+                                    if before_think:
+                                        result_text += before_think
+                                    in_thinking_block = True
+                                    i = start_idx + len('<think>')
+                                else:
+                                    # 没有开始标签，输出剩余内容
+                                    result_text += content_text[i:]
+                                    break
+
+                        content_text = result_text
+
+                    if content_text:
+                        full_answer += content_text
+                        chunk_data = {
+                            "type": "content",
+                            "content": content_text
+                        }
+                        yield f"data: {json.dumps(chunk_data, ensure_ascii=False)}\n\n"
+
+            print(f"[query_stream] LLM生成完成，共 {chunk_count} 个chunk, thinking长度: {len(full_thinking)}, answer长度: {len(full_answer)}")
+
+            # 注意：对话保存已移至 api.py 的 generate_and_save() 中的 finally 块
+            # 这里不再保存，避免重复
+
+            # 发送完成信号
+            response_time = round((time.time() - start_time) * 1000, 2)
+            done_data = {
+                "type": "done",
+                "response_time_ms": response_time,
+                "timestamp": datetime.now().isoformat()
+            }
+            yield f"data: {json.dumps(done_data, ensure_ascii=False)}\n\n"
+
+        except Exception as e:
+            error_data = {
+                "type": "error",
+                "error": str(e)
+            }
+            yield f"data: {json.dumps(error_data, ensure_ascii=False)}\n\n"
 
     async def search_documents(self, query: str, k: int = 5) -> List[Dict[str, Any]]:
         """
@@ -172,13 +456,44 @@ class SimpleRAGEngine:
         except Exception as e:
             raise Exception(f"搜索文档失败: {str(e)}")
 
-    def clear_conversation_memory(self):
-        """清空对话记忆（简化版本暂不支持）"""
-        pass
+    def clear_conversation_memory(self, session_id: str = None):
+        """清空对话记忆"""
+        if session_id:
+            memory_manager.clear_session(session_id)
+        elif self.current_session_id:
+            memory_manager.clear_session(self.current_session_id)
+            self.current_session_id = None
 
-    def get_conversation_history(self) -> List[Dict[str, Any]]:
-        """获取对话历史（简化版本暂不支持）"""
+    def get_conversation_history(self, session_id: str = None) -> List[Dict[str, Any]]:
+        """获取对话历史"""
+        target_session_id = session_id or self.current_session_id
+        if target_session_id:
+            return memory_manager.get_conversation_history(target_session_id)
         return []
+
+    async def start_new_conversation(self, user_id: str = "default", title: str = None) -> str:
+        """开始新的对话会话"""
+        self.current_session_id = await memory_manager.start_conversation(user_id, title)
+        return self.current_session_id
+
+    async def generate_conversation_summary(self, session_id: str = None) -> str:
+        """生成会话摘要"""
+        target_session_id = session_id or self.current_session_id
+        if target_session_id:
+            return await memory_manager.generate_session_summary(target_session_id)
+        return ""
+
+    def get_recent_conversations(self, user_id: str = "default", limit: int = 10, offset: int = 0) -> List[Dict[str, Any]]:
+        """获取最近的对话会话"""
+        return memory_manager.get_recent_sessions(user_id, limit, offset)
+
+    def get_conversations_count(self, user_id: str = "default") -> int:
+        """获取对话会话总数"""
+        return memory_manager.db.get_sessions_count(user_id)
+
+    async def search_knowledge_points(self, query: str, limit: int = 10) -> List[Dict[str, Any]]:
+        """搜索历史知识点"""
+        return memory_manager.db.search_knowledge_points(query, limit)
 
     async def add_documents_to_knowledge_base(self, documents: List, metadata: Optional[Dict[str, Any]] = None) -> List[str]:
         """
@@ -270,7 +585,7 @@ class SimpleRAGEngine:
         self.system_prompt = new_prompt
         self.prompt_template = PromptTemplate(
             template=self.system_prompt,
-            input_variables=["context", "question"]
+            input_variables=["memory_context", "context", "question"]
         )
 
 
