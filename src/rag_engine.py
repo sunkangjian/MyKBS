@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage
 from .database import vector_db
 from .config import settings
 from .conversation_memory import memory_manager
+from .web_search import WebSearchTool
 
 
 class SimpleRAGEngine:
@@ -41,6 +42,9 @@ class SimpleRAGEngine:
             openai_api_base=settings.openai_base_url
         )
 
+        # 联网搜索工具
+        self.web_search_tool = WebSearchTool()
+
         # 系统提示词
         self.system_prompt = """你是一个专业的智能知识库助手，具备长期记忆能力。请基于提供的上下文信息和对话记忆来回答用户的问题。
 
@@ -63,9 +67,38 @@ class SimpleRAGEngine:
 问题：{question}
 """
 
+        # 带联网搜索的系统提示词
+        self.system_prompt_with_web = """你是一个专业的智能知识库助手，具备长期记忆能力和联网搜索能力。请基于提供的上下文信息、对话记忆和联网搜索结果来回答用户的问题。
+
+要求：
+1. 综合利用知识库内容、对话记忆和联网搜索结果来回答问题
+2. 如果知识库中有相关信息，优先使用知识库内容
+3. 对于最新资讯、实时数据等问题，参考联网搜索结果
+4. 回答要准确、简洁、有条理
+5. 使用中文回答
+6. 如果引用了联网搜索的内容，请在回答末尾标注信息来源
+7. 保持对话的连贯性和上下文理解
+
+对话记忆：
+{memory_context}
+
+知识库内容：
+{context}
+
+联网搜索结果：
+{web_context}
+
+问题：{question}
+"""
+
         self.prompt_template = PromptTemplate(
             template=self.system_prompt,
             input_variables=["memory_context", "context", "question"]
+        )
+
+        self.prompt_template_with_web = PromptTemplate(
+            template=self.system_prompt_with_web,
+            input_variables=["memory_context", "context", "web_context", "question"]
         )
 
         # 当前会话ID
@@ -211,7 +244,7 @@ class SimpleRAGEngine:
                 "error": True
             }
 
-    async def query_stream(self, question: str, use_conversation: bool = False, session_id: str = None, deep_thinking: bool = False) -> AsyncGenerator[str, None]:
+    async def query_stream(self, question: str, use_conversation: bool = False, session_id: str = None, deep_thinking: bool = False, web_search: bool = False) -> AsyncGenerator[str, None]:
         """
         流式查询知识库
 
@@ -220,6 +253,7 @@ class SimpleRAGEngine:
             use_conversation: 是否使用对话模式
             session_id: 会话ID，用于记忆管理
             deep_thinking: 是否使用深度思考模式
+            web_search: 是否启用联网搜索
 
         Yields:
             SSE格式的数据块
@@ -227,7 +261,7 @@ class SimpleRAGEngine:
         start_time = time.time()
 
         # 调试日志
-        print(f"[query_stream] 开始: use_conversation={use_conversation}, session_id={session_id}, deep_thinking={deep_thinking}")
+        print(f"[query_stream] 开始: use_conversation={use_conversation}, session_id={session_id}, deep_thinking={deep_thinking}, web_search={web_search}")
 
         # 设置或使用当前会话ID
         if session_id:
@@ -259,13 +293,78 @@ class SimpleRAGEngine:
             # 使用文档链生成答案
             context = "\n\n".join([doc.page_content for doc in source_documents])
 
+            # 联网搜索
+            web_context = ""
+            web_search_results = []
+            if web_search:
+                print(f"[query_stream] 开始联网搜索: {question}")
+                # 发送搜索状态
+                search_status = {
+                    "type": "web_search_status",
+                    "status": "searching",
+                    "message": "正在联网搜索..."
+                }
+                yield f"data: {json.dumps(search_status, ensure_ascii=False)}\n\n"
+
+                try:
+                    # 执行搜索
+                    web_search_results = await self.web_search_tool.search(question, max_results=5)
+                    print(f"[query_stream] 搜索到 {len(web_search_results)} 个结果")
+
+                    if web_search_results:
+                        # 获取部分网页内容
+                        web_contents = []
+                        for i, result in enumerate(web_search_results[:3]):  # 只获取前3个结果的内容
+                            content = await self.web_search_tool.fetch_page_content(result['url'], max_length=1500)
+                            if content:
+                                web_contents.append(f"【{result['title']}】\n来源: {result['url']}\n内容: {content}")
+                            elif result.get('snippet'):
+                                web_contents.append(f"【{result['title']}】\n来源: {result['url']}\n摘要: {result['snippet']}")
+
+                        web_context = "\n\n".join(web_contents) if web_contents else "未获取到有效的网页内容"
+
+                        # 发送搜索完成状态
+                        search_status = {
+                            "type": "web_search_status",
+                            "status": "completed",
+                            "message": f"找到 {len(web_search_results)} 个相关结果",
+                            "results": web_search_results
+                        }
+                        yield f"data: {json.dumps(search_status, ensure_ascii=False)}\n\n"
+                    else:
+                        web_context = "联网搜索未找到相关结果"
+                        search_status = {
+                            "type": "web_search_status",
+                            "status": "no_results",
+                            "message": "未找到相关搜索结果"
+                        }
+                        yield f"data: {json.dumps(search_status, ensure_ascii=False)}\n\n"
+
+                except Exception as e:
+                    print(f"[query_stream] 联网搜索失败: {e}")
+                    web_context = f"联网搜索失败: {str(e)}"
+                    search_status = {
+                        "type": "web_search_status",
+                        "status": "error",
+                        "message": f"搜索失败: {str(e)}"
+                    }
+                    yield f"data: {json.dumps(search_status, ensure_ascii=False)}\n\n"
+
             # 格式化提示词
-            formatted_prompt = self.prompt_template.format(
-                memory_context=memory_context or "无相关记忆",
-                context=context,
-                question=question
-            )
-            print(f"[query_stream] 提示词准备完成，深度思考模式: {deep_thinking}")
+            if web_search and web_context:
+                formatted_prompt = self.prompt_template_with_web.format(
+                    memory_context=memory_context or "无相关记忆",
+                    context=context,
+                    web_context=web_context,
+                    question=question
+                )
+            else:
+                formatted_prompt = self.prompt_template.format(
+                    memory_context=memory_context or "无相关记忆",
+                    context=context,
+                    question=question
+                )
+            print(f"[query_stream] 提示词准备完成，深度思考模式: {deep_thinking}, 联网搜索: {web_search}")
 
             # 处理来源文档
             sources = []
@@ -282,7 +381,9 @@ class SimpleRAGEngine:
                 "sources": sources,
                 "session_id": self.current_session_id,
                 "question": question,
-                "deep_thinking": deep_thinking
+                "deep_thinking": deep_thinking,
+                "web_search": web_search,
+                "web_search_results": web_search_results if web_search else []
             }
             print(f"[query_stream] 发送meta数据")
             yield f"data: {json.dumps(meta_data, ensure_ascii=False)}\n\n"

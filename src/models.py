@@ -10,6 +10,7 @@ class QueryRequest(BaseModel):
     session_id: Optional[str] = Field(default=None, description="会话ID")
     k: int = Field(default=5, description="返回的文档数量", ge=1, le=20)
     deep_thinking: bool = Field(default=False, description="是否使用深度思考模式")
+    web_search: bool = Field(default=False, description="是否启用联网搜索")
 
 
 class QueryResponse(BaseModel):

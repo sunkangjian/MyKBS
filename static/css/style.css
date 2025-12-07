@@ -877,3 +877,43 @@ main {
 #query-status i {
     font-size: 14px;
 }
+
+/* 联网搜索状态样式 */
+.web-search-status {
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border-radius: 6px;
+    background-color: #f0f7ff;
+    border-left: 3px solid #0066cc;
+}
+
+.web-search-status.web-search-completed {
+    background-color: #f0fff4;
+    border-left-color: #38a169;
+}
+
+.web-search-status.web-search-no-results {
+    background-color: #fffaf0;
+    border-left-color: #dd6b20;
+}
+
+.web-search-status.web-search-error {
+    background-color: #fff5f5;
+    border-left-color: #e53e3e;
+}
+
+.web-search-status .spinner-border-sm {
+    width: 14px;
+    height: 14px;
+    border-width: 2px;
+}
+
+/* 联网搜索开关样式 */
+#web-search-toggle:checked {
+    background-color: #0066cc;
+    border-color: #0066cc;
+}
+
+#web-search-hint {
+    color: #0066cc !important;
+}

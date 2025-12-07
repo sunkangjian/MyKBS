@@ -92,7 +92,8 @@ async def query_knowledge_base_stream(request: QueryRequest):
                 question=request.question,
                 use_conversation=request.use_conversation,
                 session_id=request.session_id,
-                deep_thinking=request.deep_thinking
+                deep_thinking=request.deep_thinking,
+                web_search=request.web_search
             ):
                 # 解析chunk以获取session_id和累积答案
                 if chunk.startswith('data: '):

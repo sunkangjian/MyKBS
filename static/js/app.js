@@ -1,6 +1,7 @@
 // 全局变量
 let conversationMode = true; // 默认开启对话模式
 let deepThinkingMode = false; // 深度思考模式
+let webSearchMode = false; // 联网搜索模式
 let conversationHistory = [];
 let currentDocIds = [];
 // 从sessionStorage恢复会话ID，注意处理字符串"null"的情况
@@ -44,6 +45,9 @@ function initializeApp() {
 
     // 绑定深度思考开关事件
     bindDeepThinkingToggle();
+
+    // 绑定联网搜索开关事件
+    bindWebSearchToggle();
 
     // 加载系统信息
     loadSystemInfo();
@@ -165,6 +169,34 @@ function bindDeepThinkingToggle() {
                 hint.style.display = this.checked ? 'inline' : 'none';
             }
             console.log('[深度思考模式]', deepThinkingMode ? '已开启' : '已关闭');
+        });
+    }
+}
+
+// 绑定联网搜索开关事件
+function bindWebSearchToggle() {
+    const toggle = document.getElementById('web-search-toggle');
+    const hint = document.getElementById('web-search-hint');
+
+    if (toggle) {
+        // 从 localStorage 恢复状态
+        const savedState = localStorage.getItem('webSearchMode');
+        if (savedState !== null) {
+            webSearchMode = savedState === 'true';
+            toggle.checked = webSearchMode;
+            if (hint) {
+                hint.style.display = webSearchMode ? 'inline' : 'none';
+            }
+        }
+
+        toggle.addEventListener('change', function() {
+            webSearchMode = this.checked;
+            // 保存状态到 localStorage
+            localStorage.setItem('webSearchMode', webSearchMode);
+            if (hint) {
+                hint.style.display = this.checked ? 'inline' : 'none';
+            }
+            console.log('[联网搜索模式]', webSearchMode ? '已开启' : '已关闭');
         });
     }
 }
@@ -540,7 +572,8 @@ async function askQuestion() {
             use_conversation: conversationMode,
             session_id: currentSessionId,
             k: 5,
-            deep_thinking: deepThinkingMode
+            deep_thinking: deepThinkingMode,
+            web_search: webSearchMode
         };
         console.log('[askQuestion] 请求参数:', JSON.stringify(requestBody));
 
@@ -562,6 +595,8 @@ async function askQuestion() {
         let thinkingContent = '';
         let sources = [];
         let isDeepThinking = false;
+        let isWebSearch = false;
+        let webSearchResults = [];
 
         while (true) {
             const { done, value } = await reader.read();
@@ -579,10 +614,18 @@ async function askQuestion() {
                             // 处理元数据（来源信息）
                             sources = data.sources || [];
                             isDeepThinking = data.deep_thinking || false;
-                            console.log('[askQuestion] 深度思考模式:', isDeepThinking);
+                            isWebSearch = data.web_search || false;
+                            webSearchResults = data.web_search_results || [];
+                            console.log('[askQuestion] 深度思考模式:', isDeepThinking, '联网搜索:', isWebSearch);
                             if (data.session_id && !currentSessionId) {
                                 currentSessionId = data.session_id;
                                 document.getElementById('current-session-info').textContent = `会话ID: ${data.session_id.substring(0, 8)}...`;
+                            }
+                        } else if (data.type === 'web_search_status') {
+                            // 处理联网搜索状态
+                            handleWebSearchStatus(messageTextDiv, data, fullContent);
+                            if (!userScrolled) {
+                                messagesContainer.scrollTop = messagesContainer.scrollHeight;
                             }
                         } else if (data.type === 'thinking') {
                             // 追加思考内容（仅在深度思考模式下才会收到此类型）
@@ -613,6 +656,10 @@ async function askQuestion() {
                             // 显示来源
                             if (sources.length > 0) {
                                 showSources(sources);
+                            }
+                            // 如果有联网搜索结果，也显示
+                            if (webSearchResults.length > 0) {
+                                showWebSearchResults(webSearchResults);
                             }
                         } else if (data.type === 'error') {
                             // 错误 - 显示友好的错误提示
@@ -738,6 +785,93 @@ function showSources(sources) {
             `).join('')}
         </div>
     `;
+}
+
+// 处理联网搜索状态
+function handleWebSearchStatus(messageTextDiv, data, currentContent) {
+    let statusHtml = '';
+
+    if (data.status === 'searching') {
+        statusHtml = `
+            <div class="web-search-status">
+                <div class="d-flex align-items-center">
+                    <div class="spinner-border spinner-border-sm text-primary me-2" role="status">
+                        <span class="visually-hidden">搜索中...</span>
+                    </div>
+                    <span class="text-primary"><i class="fas fa-globe me-1"></i>${data.message}</span>
+                </div>
+            </div>
+        `;
+    } else if (data.status === 'completed') {
+        statusHtml = `
+            <div class="web-search-status web-search-completed">
+                <div class="d-flex align-items-center text-success">
+                    <i class="fas fa-check-circle me-2"></i>
+                    <span>${data.message}</span>
+                </div>
+            </div>
+        `;
+    } else if (data.status === 'no_results') {
+        statusHtml = `
+            <div class="web-search-status web-search-no-results">
+                <div class="d-flex align-items-center text-warning">
+                    <i class="fas fa-exclamation-circle me-2"></i>
+                    <span>${data.message}</span>
+                </div>
+            </div>
+        `;
+    } else if (data.status === 'error') {
+        statusHtml = `
+            <div class="web-search-status web-search-error">
+                <div class="d-flex align-items-center text-danger">
+                    <i class="fas fa-times-circle me-2"></i>
+                    <span>${data.message}</span>
+                </div>
+            </div>
+        `;
+    }
+
+    // 更新消息内容
+    if (currentContent) {
+        messageTextDiv.innerHTML = statusHtml + marked.parse(currentContent);
+    } else {
+        messageTextDiv.innerHTML = statusHtml;
+    }
+}
+
+// 显示联网搜索结果
+function showWebSearchResults(results) {
+    if (!results || results.length === 0) return;
+
+    const sourcesContainer = document.getElementById('sources-container');
+    if (!sourcesContainer) return;
+
+    // 获取现有内容
+    const existingContent = sourcesContainer.innerHTML;
+
+    // 添加网络搜索结果
+    const webResultsHtml = `
+        <div class="mt-3">
+            <h6 class="text-primary mb-2">
+                <i class="fas fa-globe me-1"></i>联网搜索结果
+            </h6>
+            <div class="list-group list-group-flush">
+                ${results.map((result, index) => `
+                    <a href="${escapeHtml(result.url)}" target="_blank" class="list-group-item list-group-item-action py-2">
+                        <div class="d-flex justify-content-between align-items-start">
+                            <div class="me-2">
+                                <div class="fw-bold small">${escapeHtml(result.title)}</div>
+                                ${result.snippet ? `<small class="text-muted">${escapeHtml(result.snippet).substring(0, 100)}...</small>` : ''}
+                            </div>
+                            <i class="fas fa-external-link-alt text-muted small"></i>
+                        </div>
+                    </a>
+                `).join('')}
+            </div>
+        </div>
+    `;
+
+    sourcesContainer.innerHTML = existingContent + webResultsHtml;
 }
 
 // 更新查询状态
