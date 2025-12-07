@@ -4,7 +4,6 @@ import json
 import re
 from datetime import datetime
 
-from langchain_openai import OpenAIEmbeddings
 from langchain_deepseek import ChatDeepSeek
 from langchain_core.prompts import PromptTemplate
 from langchain_core.messages import HumanMessage
@@ -13,6 +12,9 @@ from .database import vector_db
 from .config import settings
 from .conversation_memory import memory_manager
 from .web_search import WebSearchTool
+from .reranker import Reranker
+from .query_rewriter import QueryRewriter
+from .query_router import QueryRouter, RouteType, RouteDecision
 
 
 class SimpleRAGEngine:
@@ -35,15 +37,17 @@ class SimpleRAGEngine:
             r'</?think>'
         )
 
-        # Embeddings
-        self.embeddings = OpenAIEmbeddings(
-            model=settings.embedding_model,
-            openai_api_key=settings.openai_api_key,
-            openai_api_base=settings.openai_base_url
-        )
-
         # 联网搜索工具
         self.web_search_tool = WebSearchTool()
+
+        # Reranker（懒加载）
+        self._reranker: Optional[Reranker] = None
+
+        # Query 改写器（懒加载）
+        self._query_rewriter: Optional[QueryRewriter] = None
+
+        # 智能路由器（懒加载）
+        self._query_router: Optional[QueryRouter] = None
 
         # 系统提示词
         self.system_prompt = """你是一个专业的智能知识库助手，具备长期记忆能力。请基于提供的上下文信息和对话记忆来回答用户的问题。
@@ -142,6 +146,182 @@ class SimpleRAGEngine:
         """
         return self.thinking_tag_pattern.sub('', content)
 
+    def _get_reranker(self) -> Optional[Reranker]:
+        """
+        获取 Reranker 实例（懒加载）
+
+        Returns:
+            Reranker 实例，如果未启用则返回 None
+        """
+        if not settings.rerank_enabled:
+            return None
+
+        if self._reranker is None:
+            use_api = bool(settings.rerank_api_url)
+            self._reranker = Reranker(
+                model_name=settings.rerank_model,
+                api_url=settings.rerank_api_url or None,
+                api_key=settings.rerank_api_key or None,
+                use_api=use_api,
+                top_n=settings.rerank_top_n
+            )
+            print(f"[RAG] Reranker 初始化完成: model={settings.rerank_model}, use_api={use_api}")
+
+        return self._reranker
+
+    def _get_query_rewriter(self) -> Optional[QueryRewriter]:
+        """
+        获取 Query 改写器实例（懒加载）
+
+        Returns:
+            QueryRewriter 实例，如果未启用则返回 None
+        """
+        if not settings.query_rewrite_enabled:
+            return None
+
+        if self._query_rewriter is None:
+            self._query_rewriter = QueryRewriter(
+                enable_sub_queries=settings.query_rewrite_sub_queries,
+                max_sub_queries=settings.query_rewrite_max_sub_queries
+            )
+            print(f"[RAG] Query 改写器初始化完成")
+
+        return self._query_rewriter
+
+    async def _rewrite_query(self, question: str, memory_context: str) -> str:
+        """
+        改写查询（如果启用）
+
+        Args:
+            question: 原始查询
+            memory_context: 对话记忆上下文
+
+        Returns:
+            改写后的查询（如果未启用则返回原查询）
+        """
+        rewriter = self._get_query_rewriter()
+        if rewriter and memory_context and memory_context != "无相关记忆":
+            result = await rewriter.rewrite(question, memory_context)
+            return result.rewritten_query
+        return question
+
+    def _get_query_router(self) -> Optional[QueryRouter]:
+        """
+        获取智能路由器实例（懒加载）
+
+        Returns:
+            QueryRouter 实例，如果未启用则返回 None
+        """
+        if not settings.smart_routing_enabled:
+            return None
+
+        if self._query_router is None:
+            self._query_router = QueryRouter(
+                enable_auto_routing=settings.smart_routing_auto
+            )
+            print(f"[RAG] 智能路由器初始化完成: auto={settings.smart_routing_auto}")
+
+        return self._query_router
+
+    async def _get_route_decision(
+        self,
+        question: str,
+        memory_context: str,
+        user_web_search: bool = False
+    ) -> RouteDecision:
+        """
+        获取路由决策
+
+        Args:
+            question: 用户问题
+            memory_context: 对话记忆上下文
+            user_web_search: 用户是否手动启用联网搜索
+
+        Returns:
+            路由决策
+        """
+        router = self._get_query_router()
+
+        # 如果用户手动启用联网搜索，使用混合模式
+        if user_web_search:
+            return RouteDecision(
+                route_type=RouteType.HYBRID,
+                confidence=1.0,
+                reason="用户手动启用联网搜索",
+                use_knowledge_base=True,
+                use_web_search=True
+            )
+
+        # 如果未启用智能路由，使用默认的知识库模式
+        if router is None:
+            return RouteDecision(
+                route_type=RouteType.KNOWLEDGE_BASE,
+                confidence=1.0,
+                reason="智能路由未启用，使用知识库模式",
+                use_knowledge_base=True,
+                use_web_search=False
+            )
+
+        # 使用智能路由
+        try:
+            decision = await router.route(question, memory_context)
+            return decision
+        except Exception as e:
+            print(f"[RAG] 路由决策失败: {e}，使用默认知识库模式")
+            return RouteDecision(
+                route_type=RouteType.KNOWLEDGE_BASE,
+                confidence=0.5,
+                reason=f"路由失败: {e}",
+                use_knowledge_base=True,
+                use_web_search=False
+            )
+
+    async def _retrieve_and_rerank(self, question: str, k: int = 5) -> List[Any]:
+        """
+        检索并重排序文档
+
+        Args:
+            question: 查询问题
+            k: 最终返回的文档数
+
+        Returns:
+            重排序后的文档列表
+        """
+        reranker = self._get_reranker()
+
+        if reranker:
+            # 使用 Rerank：先检索更多文档，再重排序
+            initial_k = settings.rerank_initial_k
+            retriever = vector_db.vectorstore.as_retriever(
+                search_type="similarity",
+                search_kwargs={"k": initial_k}
+            )
+            source_documents = await retriever.ainvoke(question)
+            print(f"[RAG] 初始检索到 {len(source_documents)} 个文档，准备 Rerank")
+
+            if source_documents:
+                # 重排序
+                rerank_results = await reranker.rerank(
+                    query=question,
+                    documents=source_documents,
+                    top_n=k
+                )
+                # 提取重排序后的文档
+                reranked_docs = [r.document for r in rerank_results]
+                print(f"[RAG] Rerank 完成，返回 {len(reranked_docs)} 个文档，分数: {[round(r.score, 3) for r in rerank_results]}")
+                return reranked_docs
+
+            return source_documents
+        else:
+            # 不使用 Rerank：直接检索
+            retriever = vector_db.vectorstore.as_retriever(
+                search_type="similarity",
+                search_kwargs={"k": k}
+            )
+            source_documents = await retriever.ainvoke(question)
+            print(f"[RAG] 检索到 {len(source_documents)} 个文档（未使用 Rerank）")
+            return source_documents
+
     async def query(self, question: str, use_conversation: bool = False, session_id: str = None) -> Dict[str, Any]:
         """
         查询知识库
@@ -175,14 +355,11 @@ class SimpleRAGEngine:
                     self.current_session_id, question
                 )
 
-            # 获取相关文档
-            retriever = vector_db.vectorstore.as_retriever(
-                search_type="similarity",
-                search_kwargs={"k": 5}
-            )
+            # Query 改写（结合对话上下文优化检索）
+            search_query = await self._rewrite_query(question, memory_context)
 
-            # 检索相关文档
-            source_documents = await retriever.ainvoke(question)
+            # 检索并重排序文档
+            source_documents = await self._retrieve_and_rerank(search_query, k=5)
 
             # 使用文档链生成答案
             context = "\n\n".join([doc.page_content for doc in source_documents])
@@ -244,7 +421,7 @@ class SimpleRAGEngine:
                 "error": True
             }
 
-    async def query_stream(self, question: str, use_conversation: bool = False, session_id: str = None, deep_thinking: bool = False, web_search: bool = False) -> AsyncGenerator[str, None]:
+    async def query_stream(self, question: str, use_conversation: bool = False, session_id: str = None, deep_thinking: bool = False, web_search: bool = False, auto_route: bool = True) -> AsyncGenerator[str, None]:
         """
         流式查询知识库
 
@@ -253,7 +430,8 @@ class SimpleRAGEngine:
             use_conversation: 是否使用对话模式
             session_id: 会话ID，用于记忆管理
             deep_thinking: 是否使用深度思考模式
-            web_search: 是否启用联网搜索
+            web_search: 是否启用联网搜索（用户手动开启）
+            auto_route: 是否启用智能路由（自动决定是否使用联网搜索等）
 
         Yields:
             SSE格式的数据块
@@ -261,7 +439,7 @@ class SimpleRAGEngine:
         start_time = time.time()
 
         # 调试日志
-        print(f"[query_stream] 开始: use_conversation={use_conversation}, session_id={session_id}, deep_thinking={deep_thinking}, web_search={web_search}")
+        print(f"[query_stream] 开始: use_conversation={use_conversation}, session_id={session_id}, deep_thinking={deep_thinking}, web_search={web_search}, auto_route={auto_route}")
 
         # 设置或使用当前会话ID
         if session_id:
@@ -280,23 +458,45 @@ class SimpleRAGEngine:
                 )
             print(f"[query_stream] 获取记忆完成")
 
-            # 获取相关文档
-            retriever = vector_db.vectorstore.as_retriever(
-                search_type="similarity",
-                search_kwargs={"k": 5}
-            )
+            # 智能路由决策
+            route_decision = None
+            actual_web_search = web_search
+            use_knowledge_base = True
 
-            # 检索相关文档
-            source_documents = await retriever.ainvoke(question)
-            print(f"[query_stream] 检索到 {len(source_documents)} 个文档")
+            if auto_route and settings.smart_routing_enabled:
+                route_decision = await self._get_route_decision(question, memory_context, web_search)
+                actual_web_search = route_decision.use_web_search
+                use_knowledge_base = route_decision.use_knowledge_base
 
-            # 使用文档链生成答案
-            context = "\n\n".join([doc.page_content for doc in source_documents])
+                # 发送路由决策状态
+                route_status = {
+                    "type": "route_decision",
+                    "route_type": route_decision.route_type.value,
+                    "confidence": route_decision.confidence,
+                    "reason": route_decision.reason,
+                    "use_knowledge_base": use_knowledge_base,
+                    "use_web_search": actual_web_search
+                }
+                yield f"data: {json.dumps(route_status, ensure_ascii=False)}\n\n"
+                print(f"[query_stream] 路由决策: {route_decision.route_type.value} (confidence={route_decision.confidence})")
 
-            # 联网搜索
+            # Query 改写（结合对话上下文优化检索）
+            search_query = await self._rewrite_query(question, memory_context)
+
+            # 检索知识库文档（如果需要）
+            source_documents = []
+            context = ""
+            if use_knowledge_base:
+                source_documents = await self._retrieve_and_rerank(search_query, k=5)
+                print(f"[query_stream] 检索到 {len(source_documents)} 个文档")
+                context = "\n\n".join([doc.page_content for doc in source_documents])
+            else:
+                print(f"[query_stream] 跳过知识库检索（路由决策）")
+
+            # 联网搜索（如果需要）
             web_context = ""
             web_search_results = []
-            if web_search:
+            if actual_web_search:
                 print(f"[query_stream] 开始联网搜索: {question}")
                 # 发送搜索状态
                 search_status = {
@@ -351,20 +551,20 @@ class SimpleRAGEngine:
                     yield f"data: {json.dumps(search_status, ensure_ascii=False)}\n\n"
 
             # 格式化提示词
-            if web_search and web_context:
+            if actual_web_search and web_context:
                 formatted_prompt = self.prompt_template_with_web.format(
                     memory_context=memory_context or "无相关记忆",
-                    context=context,
+                    context=context or "无知识库内容",
                     web_context=web_context,
                     question=question
                 )
             else:
                 formatted_prompt = self.prompt_template.format(
                     memory_context=memory_context or "无相关记忆",
-                    context=context,
+                    context=context or "无相关知识库内容",
                     question=question
                 )
-            print(f"[query_stream] 提示词准备完成，深度思考模式: {deep_thinking}, 联网搜索: {web_search}")
+            print(f"[query_stream] 提示词准备完成，深度思考模式: {deep_thinking}, 联网搜索: {actual_web_search}")
 
             # 处理来源文档
             sources = []
@@ -382,8 +582,13 @@ class SimpleRAGEngine:
                 "session_id": self.current_session_id,
                 "question": question,
                 "deep_thinking": deep_thinking,
-                "web_search": web_search,
-                "web_search_results": web_search_results if web_search else []
+                "web_search": actual_web_search,
+                "web_search_results": web_search_results if actual_web_search else [],
+                "route_decision": {
+                    "route_type": route_decision.route_type.value if route_decision else "knowledge_base",
+                    "confidence": route_decision.confidence if route_decision else 1.0,
+                    "reason": route_decision.reason if route_decision else "默认模式"
+                } if route_decision or auto_route else None
             }
             print(f"[query_stream] 发送meta数据")
             yield f"data: {json.dumps(meta_data, ensure_ascii=False)}\n\n"

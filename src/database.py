@@ -1,14 +1,13 @@
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 from langchain_chroma import Chroma
-from langchain_openai import OpenAIEmbeddings
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.document_loaders import DirectoryLoader
 from langchain_core.documents import Document
 from typing import List, Dict, Any, Optional
 import os
 from .config import settings
+from .embeddings import get_embeddings
 
 
 class VectorDatabase:
@@ -18,15 +17,15 @@ class VectorDatabase:
         """初始化向量数据库"""
         self.persist_directory = settings.chroma_persist_directory
         self.collection_name = settings.collection_name
-        # self.embeddings = OpenAIEmbeddings(
-        #     openai_api_key=settings.openai_api_key,
-        #     openai_api_base=settings.openai_base_url,
-        #     model=settings.embedding_model
-        # )
-        self.embeddings = HuggingFaceEmbeddings(
+
+        # 使用统一的 Embedding 模块
+        self.embeddings = get_embeddings(
+            provider=settings.embedding_provider,
             model_name=settings.embedding_model,
-            model_kwargs={'device': 'cpu'},
-            encode_kwargs={'normalize_embeddings': True}
+            api_url=settings.embedding_api_url or None,
+            api_key=settings.embedding_api_key or None,
+            device=settings.embedding_device,
+            normalize_embeddings=settings.embedding_normalize
         )
 
         # 配置ChromaDB

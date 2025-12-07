@@ -16,6 +16,14 @@ src_path = Path(__file__).parent / "src"
 sys.path.insert(0, str(src_path))
 
 from src.config import settings
+from src.embeddings import is_local_model_path
+
+
+def get_model_source_tag(model_path: str) -> str:
+    """获取模型来源标签"""
+    if is_local_model_path(model_path):
+        return "本地"
+    return "远程"
 
 
 def main():
@@ -80,16 +88,72 @@ def main():
     os.makedirs("./templates", exist_ok=True)
 
     # 启动信息
-    print(f"\n[STARTUP] 启动 {settings.app_name} v{settings.app_version}")
-    print(f"[INFO] 嵌入模型: {settings.embedding_model}")
-    print(f"[INFO] 聊天模型: {settings.model_name}")
-    print(f"[INFO] 服务地址: http://{args.host}:{args.port}")
-    print(f"[INFO] API文档: http://{args.host}:{args.port}/docs")
-    print(f"[INFO] ReDoc文档: http://{args.host}:{args.port}/redoc")
-    print(f"[INFO] 上传目录: {settings.upload_directory}")
-    print(f"[INFO] 向量数据库: {settings.chroma_persist_directory}")
-    print(f"[INFO] 自动重载: {'启用' if args.reload else '禁用'}")
-    print(f"[INFO] 工作进程: {args.workers}\n")
+    print(f"\n{'='*60}")
+    print(f"  {settings.app_name} v{settings.app_version}")
+    print(f"{'='*60}")
+
+    # 服务配置
+    print(f"\n[服务配置]")
+    print(f"  地址: http://{args.host}:{args.port}")
+    print(f"  API文档: http://{args.host}:{args.port}/docs")
+    print(f"  自动重载: {'启用' if args.reload else '禁用'}")
+    print(f"  工作进程: {args.workers}")
+
+    # 模型配置
+    print(f"\n[模型配置]")
+    print(f"  LLM: {settings.model_name}")
+    print(f"  LLM API: {settings.openai_base_url}")
+    print(f"  Temperature: {settings.model_temperature}")
+    print(f"  深度思考: {'启用' if settings.enable_deep_thinking else '禁用'}")
+
+    # Embedding 配置
+    emb_source = get_model_source_tag(settings.embedding_model)
+    print(f"\n[Embedding 配置]")
+    print(f"  Provider: {settings.embedding_provider}")
+    print(f"  Model: {settings.embedding_model} ({emb_source})")
+    print(f"  Device: {settings.embedding_device}")
+    if settings.embedding_api_url:
+        print(f"  API URL: {settings.embedding_api_url}")
+
+    # Rerank 配置
+    print(f"\n[Rerank 配置]")
+    print(f"  启用: {'是' if settings.rerank_enabled else '否'}")
+    if settings.rerank_enabled:
+        rerank_source = get_model_source_tag(settings.rerank_model)
+        print(f"  Model: {settings.rerank_model} ({rerank_source})")
+        print(f"  初始检索: {settings.rerank_initial_k} 条")
+        print(f"  重排后: {settings.rerank_top_n} 条")
+        if settings.rerank_api_url:
+            print(f"  API URL: {settings.rerank_api_url}")
+
+    # Query 改写配置
+    print(f"\n[Query 改写]")
+    print(f"  启用: {'是' if settings.query_rewrite_enabled else '否'}")
+    if settings.query_rewrite_enabled:
+        print(f"  子查询: {'是' if settings.query_rewrite_sub_queries else '否'}")
+
+    # 智能路由配置
+    print(f"\n[智能路由]")
+    print(f"  启用: {'是' if settings.smart_routing_enabled else '否'}")
+    if settings.smart_routing_enabled:
+        print(f"  自动路由: {'是' if settings.smart_routing_auto else '否'}")
+        print(f"  默认模式: {settings.smart_routing_default}")
+
+    # 存储配置
+    print(f"\n[存储配置]")
+    print(f"  上传目录: {settings.upload_directory}")
+    print(f"  向量数据库: {settings.chroma_persist_directory}")
+    print(f"  Collection: {settings.collection_name}")
+
+    # 文档处理配置
+    print(f"\n[文档处理]")
+    print(f"  Chunk Size: {settings.chunk_size}")
+    print(f"  Chunk Overlap: {settings.chunk_overlap}")
+    print(f"  最大文件: {settings.max_file_size_mb} MB")
+
+    print(f"\n{'='*60}")
+    print(f"  服务启动中...")
+    print(f"{'='*60}\n")
 
     # 启动服务器
     try:

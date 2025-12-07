@@ -120,24 +120,9 @@ async def api_info():
 async def startup_event():
     """应用启动时的初始化操作"""
     try:
-        # 确保必要的目录存在
-        os.makedirs("./data", exist_ok=True)
-        os.makedirs("./data/uploads", exist_ok=True)
-        os.makedirs("./data/chroma", exist_ok=True)
-        os.makedirs("./static", exist_ok=True)
-        os.makedirs("./templates", exist_ok=True)
-
         # 初始化向量数据库
         doc_count = vector_db.get_document_count()
-        print(f"[OK] 向量数据库已初始化，当前文档数量: {doc_count}")
-
-        # 打印配置信息
-        print(f"[STARTUP] {settings.app_name} v{settings.app_version} 启动成功!")
-        print(f"[INFO] 嵌入模型: {settings.embedding_model}")
-        print(f"[INFO] 聊天模型: {settings.model_name}")
-        print(f"[INFO] 上传目录: {settings.upload_directory}")
-        print(f"[INFO] 向量数据库: {settings.chroma_persist_directory}")
-
+        print(f"[OK] 向量数据库已连接，当前文档数量: {doc_count}")
     except Exception as e:
         print(f"[ERROR] 启动时发生错误: {str(e)}")
 
@@ -145,19 +130,4 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """应用关闭时的清理操作"""
-    try:
-        print(f"[SHUTDOWN] {settings.app_name} 正在关闭...")
-        # 这里可以添加清理逻辑
-        print("[OK] 应用已安全关闭")
-    except Exception as e:
-        print(f"[ERROR] 关闭时发生错误: {str(e)}")
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(
-        "src.main:app",
-        host=settings.host,
-        port=settings.port,
-        reload=settings.debug,
-        log_level="info"
-    )
+    print(f"[SHUTDOWN] {settings.app_name} 已关闭")
